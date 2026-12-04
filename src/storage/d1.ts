@@ -311,8 +311,10 @@ export class D1Store implements DocumentStore {
               last_event_id = excluded.last_event_id,
               last_delta_bytes = ${deltaBytesSql},
               last_billed_bytes = ${billedBytesSql}
-            WHERE excluded.last_sampled_at > traffic_counters.last_sampled_at
-              OR (excluded.last_sampled_at = traffic_counters.last_sampled_at AND excluded.last_total_bytes > traffic_counters.last_total_bytes)`)
+            WHERE (excluded.last_sampled_at > traffic_counters.last_sampled_at
+                OR (excluded.last_sampled_at = traffic_counters.last_sampled_at AND excluded.last_total_bytes > traffic_counters.last_total_bytes))
+              AND (excluded.multiplier <> traffic_counters.multiplier
+                OR excluded.last_total_bytes <> traffic_counters.last_total_bytes)`)
             .bind(counterBaseId, input.nodeId, input.inboundId, input.clientKey, input.totalBytes, input.occurredAt, input.multiplier, eventId,
               input.nodeId, input.inboundId, input.clientKey, counterBaseId));
           statements.push(this.db.prepare(`INSERT OR IGNORE INTO usage_events(

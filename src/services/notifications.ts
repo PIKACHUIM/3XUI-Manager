@@ -75,6 +75,11 @@ async function tryDeliver(store: DocumentStore, env: RuntimeEnv, recordId: strin
 
 export async function createUserNotification(store: DocumentStore, env: RuntimeEnv, input: CreateNotificationInput): Promise<UserNotification | null> {
   const recordId = notificationRecordId(input.userId, input.id);
+  // The one-minute lifecycle pass re-requests the same deterministic notification id for every
+  // exhausted or expired account. Returning the stored row before taking the lock keeps that loop
+  // read-only instead of burning an insert plus a delete on job_leases every tick.
+  const existingNotification = await store.get<UserNotification>("notifications", recordId);
+  if (existingNotification) return existingNotification;
   const lockName = `notification-event:${recordId}`;
   const owner = crypto.randomUUID();
   if (!(await store.acquireLease(lockName, owner, Date.now() + 30_000))) return store.get<UserNotification>("notifications", recordId);

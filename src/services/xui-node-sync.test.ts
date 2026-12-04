@@ -133,4 +133,18 @@ describe("syncNode client identity", () => {
     expect(result.unchanged).toBe(1);
     expect(upsertClient).not.toHaveBeenCalled();
   });
+
+  it("does not rewrite a mapping row when the sync outcome is unchanged", async () => {
+    const store = seed();
+    await store.put("clients", mapping.id, { ...mapping, syncedNodes: ["node-1"], nodeEncryption: { "node-1": "client-key-1" } });
+    const { connect } = fakePanel(mapping.clientId);
+    try {
+      await syncNode(store, {} as never, node);
+      expect(await store.get<ClientMapping>("clients", mapping.id)).toMatchObject({
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      });
+    } finally {
+      connect.mockRestore();
+    }
+  });
 });
