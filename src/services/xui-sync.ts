@@ -3,7 +3,7 @@ import { randomToken, encryptSecret } from "../domain/security";
 import { servesPlan } from "../domain/defaults";
 import type { ClientMapping, Inbound, InboundNodeBinding, NodeRecord, User } from "../domain/types";
 import type { DocumentStore, Page } from "../storage/store";
-import { ThreeXuiClient } from "../adapters/xui/client";
+import { ThreeXuiClient, type XuiInbound } from "../adapters/xui/client";
 import { syncWireGuardPeer } from "./wireguard";
 
 async function listAll<T>(store: DocumentStore, collection: string, prefix?: string): Promise<T[]> {
@@ -24,36 +24,74 @@ export interface SyncResult {
   errors: Array<{ nodeId: string; message: string }>;
 }
 
+const ERROR_REFRESH_MS = 30 * 60 * 1000;
+
 /**
- * The panel counter behind a client's "used traffic", so the quota pushed back can be offset by it.
- * A missing or malformed counter only costs the offset, never the client update itself.
+ * Whether a sync attempt must be persisted. State changes always win; when only the error text
+ * changed, it is refreshed at most every 30 minutes so a panel that keeps failing cannot rewrite
+ * the same mapping on every cron tick.
  */
-async function panelUsage(client: ThreeXuiClient, binding: InboundNodeBinding, email: string): Promise<number | undefined> {
+export function shouldPersistMapping(previousDocument: string, mapping: ClientMapping, nowMs = Date.now()): boolean {
+  if (JSON.stringify(mapping) === previousDocument) return false;
+  let previous: ClientMapping;
   try {
-    return client.readClientUsage(await client.listInbounds(), binding.panelInboundId).get(email);
+    previous = JSON.parse(previousDocument) as ClientMapping;
   } catch {
-    return undefined;
+    return true;
   }
+  const stateChanged = previous.enable !== mapping.enable
+    || previous.syncStatus !== mapping.syncStatus
+    || JSON.stringify(previous.syncedNodes ?? []) !== JSON.stringify(mapping.syncedNodes ?? [])
+    || JSON.stringify(previous.nodeEncryption ?? null) !== JSON.stringify(mapping.nodeEncryption ?? null)
+    || (previous.wgPublicKey ?? null) !== (mapping.wgPublicKey ?? null)
+    || (previous.wgPrivateKey ?? null) !== (mapping.wgPrivateKey ?? null)
+    || JSON.stringify(previous.wgAddresses ?? null) !== JSON.stringify(mapping.wgAddresses ?? null);
+  if (stateChanged) return true;
+  const savedAt = Date.parse(previous.updatedAt);
+  return !Number.isFinite(savedAt) || nowMs - savedAt >= ERROR_REFRESH_MS;
 }
 
+interface InboundSyncTask {
+  inbound: Inbound;
+  mapping: ClientMapping;
+  eligible: boolean;
+  storedMapping: string;
+  bindingsByNode: Map<string, InboundNodeBinding>;
+  nodes: string[];
+  previousNodes: Set<string>;
+  nodeResults: Set<string>;
+  inboundSuccess: number;
+  inboundFailed: number;
+  inboundErrors: SyncResult["errors"];
+}
+
+/**
+ * Brings one account in line with its plan. Inbounds are grouped by node so the panel is logged into
+ * and listed once per node instead of once per inbound: a 28-inbound account used to exceed the
+ * Workers subrequest limit on every pass, which then rewrote the same failure state on each tick.
+ */
 export async function syncUserEntitlements(store: DocumentStore, env: RuntimeEnv, userId: string): Promise<SyncResult> {
   const user = await store.get<User>("users", userId);
   if (!user) throw new Error("User not found.");
-  const [inbounds, mappings] = await Promise.all([
+  const [inbounds, mappings, allBindings] = await Promise.all([
     listAll<Inbound>(store, "inbounds"),
     listAll<ClientMapping>(store, "clients", `${userId}:`),
+    listAll<InboundNodeBinding>(store, "inbound-node-bindings"),
   ]);
   const enabledInboundIds = new Set(inbounds.filter((inbound) => servesPlan(inbound, user)).map((inbound) => inbound.id));
   const byInbound = new Map(mappings.map((mapping) => [mapping.inboundId, mapping]));
   const now = new Date().toISOString();
+  const hasTraffic = user.planTrafficBytes > user.billedBytes;
+  const unexpired = !user.planExpiresAt || Date.parse(user.planExpiresAt) > Date.now();
   let success = 0;
   let failed = 0;
   const errors: SyncResult["errors"] = [];
 
+  const tasks: InboundSyncTask[] = [];
   for (const inbound of inbounds) {
-    const eligible = enabledInboundIds.has(inbound.id) && user.enabled && (!user.planExpiresAt || Date.parse(user.planExpiresAt) > Date.now()) && user.planTrafficBytes > user.billedBytes;
+    const eligible = enabledInboundIds.has(inbound.id) && user.enabled && unexpired && hasTraffic;
     let mapping = byInbound.get(inbound.id);
-    if (!mapping && enabledInboundIds.has(inbound.id) && user.planTrafficBytes > user.billedBytes) {
+    if (!mapping && enabledInboundIds.has(inbound.id) && hasTraffic) {
       const encryptedSecret = inbound.protocol.toLowerCase() === "trojan" && env.APP_ENCRYPTION_KEY
         ? await encryptSecret(randomToken(24), env.APP_ENCRYPTION_KEY)
         : null;
@@ -77,50 +115,89 @@ export async function syncUserEntitlements(store: DocumentStore, env: RuntimeEnv
     if (!mapping) continue;
     const storedMapping = JSON.stringify(mapping);
     mapping.enable = eligible;
-    const bindings = await listAll<InboundNodeBinding>(store, "inbound-node-bindings", `${inbound.id}:`);
-    const nodeResults: string[] = [];
-    const previouslySyncedNodes = new Set(mapping.syncedNodes ?? []);
-    const bindingNodeIds = new Set(eligible ? bindings.map((binding) => binding.nodeId) : previouslySyncedNodes);
-    let inboundSuccess = 0;
-    let inboundFailed = 0;
-    const inboundErrors: SyncResult["errors"] = [];
-    for (const nodeId of bindingNodeIds) {
-      const node = await store.get<NodeRecord>("nodes", nodeId);
-      const binding = bindings.find((item) => item.nodeId === nodeId);
-      if (!node || !node.enabled) {
-        const message = node ? "Node is disabled; synchronization is deferred." : "Node record is missing.";
-        inboundFailed += 1;
-        failed += 1;
-        inboundErrors.push({ nodeId, message });
-        errors.push({ nodeId, message });
-        if (previouslySyncedNodes.has(nodeId)) nodeResults.push(nodeId);
-        continue;
+    const bindings = allBindings.filter((binding) => binding.inboundId === inbound.id);
+    const previousNodes = new Set(mapping.syncedNodes ?? []);
+    tasks.push({
+      inbound, mapping, eligible, storedMapping, previousNodes,
+      bindingsByNode: new Map(bindings.map((binding) => [binding.nodeId, binding])),
+      nodes: eligible ? [...new Set(bindings.map((binding) => binding.nodeId))] : [...previousNodes],
+      nodeResults: new Set(),
+      inboundSuccess: 0,
+      inboundFailed: 0,
+      inboundErrors: [],
+    });
+  }
+
+  const recordFailure = (task: InboundSyncTask, nodeId: string, message: string): void => {
+    task.inboundFailed += 1;
+    task.inboundErrors.push({ nodeId, message });
+    failed += 1;
+    errors.push({ nodeId, message });
+    if (task.previousNodes.has(nodeId)) task.nodeResults.add(nodeId);
+  };
+
+  const visits = new Map<string, InboundSyncTask[]>();
+  for (const task of tasks) {
+    for (const nodeId of task.nodes) {
+      const list = visits.get(nodeId) ?? [];
+      list.push(task);
+      visits.set(nodeId, list);
+    }
+  }
+  for (const [nodeId, nodeTasks] of visits) {
+    const node = await store.get<NodeRecord>("nodes", nodeId);
+    if (!node || !node.enabled) {
+      const message = node ? "Node is disabled; synchronization is deferred." : "Node record is missing.";
+      for (const task of nodeTasks) recordFailure(task, nodeId, message);
+      continue;
+    }
+    let client: ThreeXuiClient;
+    let panelInbounds: XuiInbound[];
+    try {
+      client = await ThreeXuiClient.connect(env, node);
+      panelInbounds = await client.listInbounds();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "3X-UI synchronization failed.";
+      for (const task of nodeTasks) recordFailure(task, nodeId, message);
+      continue;
+    }
+    const usageByInbound = new Map<number, Map<string, number> | null>();
+    const usageFor = (panelInboundId: number): Map<string, number> | null => {
+      if (!usageByInbound.has(panelInboundId)) {
+        try {
+          usageByInbound.set(panelInboundId, client.readClientUsage(panelInbounds, panelInboundId));
+        } catch {
+          usageByInbound.set(panelInboundId, null);
+        }
       }
+      return usageByInbound.get(panelInboundId) ?? null;
+    };
+    for (const task of nodeTasks) {
+      const binding = task.bindingsByNode.get(nodeId);
       try {
-        const client = await ThreeXuiClient.connect(env, node);
-        if (inbound.protocol.toLowerCase() === "wireguard") {
+        if (task.inbound.protocol.toLowerCase() === "wireguard") {
           // WireGuard has no per-client records: the account owns one peer with its own key pair.
-          if (binding) await syncWireGuardPeer(store, client, mapping, inbound, nodeId, binding.panelInboundId, eligible);
-        } else if (!eligible) await client.disableClient(mapping);
-        else if (binding) await client.upsertClient(mapping, inbound, binding, user, await panelUsage(client, binding, mapping.email));
-        nodeResults.push(nodeId);
-        inboundSuccess += 1;
+          if (binding) await syncWireGuardPeer(store, client, task.mapping, task.inbound, nodeId, binding.panelInboundId, task.eligible);
+        } else if (!task.eligible) await client.disableClient(task.mapping);
+        else if (binding) await client.upsertClient(task.mapping, task.inbound, binding, user, usageFor(binding.panelInboundId)?.get(task.mapping.email));
+        task.nodeResults.add(nodeId);
+        task.inboundSuccess += 1;
         success += 1;
       } catch (error) {
-        const message = error instanceof Error ? error.message : "3X-UI synchronization failed.";
-        inboundFailed += 1;
-        failed += 1;
-        inboundErrors.push({ nodeId, message });
-        errors.push({ nodeId, message });
-        if (previouslySyncedNodes.has(nodeId)) nodeResults.push(nodeId);
+        recordFailure(task, nodeId, error instanceof Error ? error.message : "3X-UI synchronization failed.");
       }
     }
-    mapping.syncedNodes = [...new Set(nodeResults)];
-    mapping.syncStatus = bindingNodeIds.size === 0 ? "pending" : inboundFailed === 0 ? "synced" : inboundSuccess > 0 ? "partial" : "failed";
-    mapping.syncError = inboundErrors.map((item) => `${item.nodeId}: ${item.message}`).join("; ").slice(0, 500) || null;
-    // A retry that reaches the same state must not rewrite the row: repairs and quota retries call
-    // this every cron tick, and each app_records upsert costs a table row plus its index row.
-    if (JSON.stringify(mapping) === storedMapping) continue;
+  }
+
+  for (const task of tasks) {
+    const { mapping } = task;
+    const expected = task.eligible ? task.bindingsByNode.size : task.previousNodes.size;
+    mapping.syncedNodes = [...task.nodeResults];
+    mapping.syncStatus = expected === 0 ? "pending" : task.inboundFailed === 0 ? "synced" : task.inboundSuccess > 0 ? "partial" : "failed";
+    mapping.syncError = task.inboundErrors.map((item) => `${item.nodeId}: ${item.message}`).join("; ").slice(0, 500) || null;
+    // Repairs and quota retries call this every tick; only changed state (or a stale error text) is
+    // worth a row write, since each app_records upsert costs a table row plus its index row.
+    if (!shouldPersistMapping(task.storedMapping, mapping)) continue;
     mapping.updatedAt = now;
     await store.put("clients", mapping.id, mapping);
   }
@@ -152,7 +229,15 @@ export async function syncClientToNodes(store: DocumentStore, env: RuntimeEnv, m
       if (inbound.protocol.toLowerCase() === "wireguard") {
         await syncWireGuardPeer(store, client, mapping, inbound, binding.nodeId, binding.panelInboundId, mapping.enable && user.enabled && hasTraffic);
       } else if (!mapping.enable || !user.enabled || !hasTraffic) await client.disableClient(mapping);
-      else await client.upsertClient(mapping, inbound, binding, user, await panelUsage(client, binding, mapping.email));
+      else {
+        let used: number | undefined;
+        try {
+          used = client.readClientUsage(await client.listInbounds(), binding.panelInboundId).get(mapping.email);
+        } catch {
+          used = undefined;
+        }
+        await client.upsertClient(mapping, inbound, binding, user, used);
+      }
       syncedNodes.push(node.id);
       success += 1;
     } catch (error) {
@@ -164,7 +249,7 @@ export async function syncClientToNodes(store: DocumentStore, env: RuntimeEnv, m
   mapping.syncedNodes = syncedNodes;
   mapping.syncStatus = failed === 0 && bindings.length > 0 ? "synced" : success > 0 ? "partial" : "failed";
   mapping.syncError = errors.map((item) => `${item.nodeId}: ${item.message}`).join("; ").slice(0, 500) || null;
-  if (JSON.stringify(mapping) === storedMapping) return { status: mapping.syncStatus, success, failed, errors };
+  if (!shouldPersistMapping(storedMapping, mapping)) return { status: mapping.syncStatus, success, failed, errors };
   mapping.updatedAt = new Date().toISOString();
   await store.put("clients", mapping.id, mapping);
   return { status: mapping.syncStatus, success, failed, errors };

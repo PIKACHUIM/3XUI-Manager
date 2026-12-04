@@ -821,6 +821,7 @@ admin.put("/settings", requireAdmin, async (c) => {
     "userInvitesEnabled", "userInviteLimit", "defaultBalanceMinor", "referralPercent", "referralValidityDays",
     "checkinTrafficBytes", "checkinMinTrafficBytes", "checkinMaxTrafficBytes", "deleteInactiveAfterDays", "deleteWithoutPlanAfterDays", "warnBeforeDeleteDays",
     "notifyTrafficExhausted", "notifySubscriptionExpired", "notifyTrafficReset", "notifyOrderExpired", "notifyReferralReward", "notifyAccountCleanup", "timezone", "planGroups",
+    "jobIntervalMinutes",
   ]);
   for (const [key, value] of Object.entries(body)) {
     if (!allowed.has(key)) continue;
@@ -835,6 +836,7 @@ admin.put("/settings", requireAdmin, async (c) => {
     if (["deleteInactiveAfterDays", "deleteWithoutPlanAfterDays", "warnBeforeDeleteDays"].includes(key) && (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 3650)) return c.json({ error: "Account retention days must be between 0 and 3650." }, 422);
     if (["notifyTrafficExhausted", "notifySubscriptionExpired", "notifyTrafficReset", "notifyOrderExpired", "notifyReferralReward", "notifyAccountCleanup"].includes(key) && typeof value !== "boolean") return c.json({ error: "Notification settings must be boolean." }, 422);
     if (key === "userInviteLimit" && (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 1000)) return c.json({ error: "Invite limit is out of range." }, 422);
+    if (key === "jobIntervalMinutes" && (typeof value !== "number" || !Number.isInteger(value) || value < 5 || value > 1440)) return c.json({ error: "Job interval must be a whole number of minutes between 5 and 1440." }, 422);
   }
   const rewardKeys = ["checkinTrafficBytes", "checkinMinTrafficBytes", "checkinMaxTrafficBytes"];
   if (rewardKeys.some((key) => Object.hasOwn(body, key))) {

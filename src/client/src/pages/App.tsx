@@ -2128,6 +2128,7 @@ function settingsDraft(settings: Record<string, unknown>): Record<string, string
     userInviteLimit: number("userInviteLimit", 0),
     referralPercent: number("referralPercent", 0),
     referralValidityDays: number("referralValidityDays", 30),
+    jobIntervalMinutes: number("jobIntervalMinutes", 10),
     checkinMinRewardGb: String(Number(number("checkinMinTrafficBytes", reward)) / BYTES_PER_GB),
     checkinMaxRewardGb: String(Number(number("checkinMaxTrafficBytes", reward)) / BYTES_PER_GB),
     siteTitle: typeof settings.siteTitle === "string" && settings.siteTitle.trim() ? settings.siteTitle : "3XUI Manager",
@@ -2196,7 +2197,7 @@ function SystemPage({ t, locale, onSaved, onLocale, onAction }: {
         text("publicAppUrl");
         const timezone = String(draft.timezone ?? "").trim();
         if (!timezone) throw new Error(say(locale, "请填写时区名称。", "Enter a time zone name."));
-        Object.assign(payload, { siteTitle, registrationEnabled: isOn("registrationEnabled"), inviteRequired: isOn("inviteRequired"), emailVerificationRequired: isOn("emailVerificationRequired"), defaultBalanceMinor: balance, timezone });
+        Object.assign(payload, { siteTitle, registrationEnabled: isOn("registrationEnabled"), inviteRequired: isOn("inviteRequired"), emailVerificationRequired: isOn("emailVerificationRequired"), defaultBalanceMinor: balance, timezone, jobIntervalMinutes: wholeNumber("jobIntervalMinutes", 5, 1440) });
       } else if (tab === "security") {
         text("turnstileSiteKey");
         secret("turnstileSecretKey");
@@ -2266,6 +2267,7 @@ function SystemPage({ t, locale, onSaved, onLocale, onAction }: {
         {toggleRow("emailVerificationRequired", say(locale, "需要邮箱验证", "Require email verification"), "")}
         {inputRow("defaultBalance", say(locale, "新账户初始余额", "Starting balance"), "", { suffix: "USD" })}
         {inputRow("timezone", say(locale, "签到时区", "Check-in time zone"), "", { placeholder: "Asia/Shanghai" })}
+        {inputRow("jobIntervalMinutes", say(locale, "后台任务周期", "Maintenance interval"), say(locale, "流量采样与节点同步的间隔分钟数，最低 5 分钟（按 5 分钟取整）。周期越长，D1 写入越少。", "Minutes between traffic sampling and node syncs. Minimum 5, rounded up to a 5-minute step. Longer intervals write less to D1."), { type: "number", min: 5, max: 1440, step: "5", suffix: say(locale, "分钟", "min") })}
       </div>}
       {draft && tab === "security" && <div className="settings-grid">
         {inputRow("turnstileSiteKey", "Turnstile Site Key", "")}

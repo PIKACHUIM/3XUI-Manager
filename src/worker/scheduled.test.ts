@@ -27,7 +27,8 @@ describe("scheduled handler", () => {
     let logCalls: unknown[][] = [];
 
     try {
-      worker.scheduled({} as ScheduledController, {} as RuntimeEnv, { waitUntil: (promise: Promise<unknown>) => waits.push(promise) } as unknown as ExecutionContext);
+      const env = { APP_KV: { get: async () => null, put: async () => undefined } } as unknown as RuntimeEnv;
+      worker.scheduled({} as ScheduledController, env, { waitUntil: (promise: Promise<unknown>) => waits.push(promise) } as unknown as ExecutionContext);
       await Promise.all(waits);
       logCalls = [...logged.mock.calls];
     } finally {

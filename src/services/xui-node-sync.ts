@@ -4,7 +4,7 @@ import type { ClientMapping, Inbound, InboundNodeBinding, NodeRecord, User } fro
 import type { DocumentStore } from "../storage/store";
 import { getStore } from "../storage";
 import { ThreeXuiClient, clientQuota, quotaMatches, readPanelClients, type XuiInbound } from "../adapters/xui/client";
-import { listCollection } from "./xui-sync";
+import { listCollection, shouldPersistMapping } from "./xui-sync";
 import { syncWireGuardPeer } from "./wireguard";
 
 const JOB_NAME = "node-sync";
@@ -14,7 +14,7 @@ const NODE_CONCURRENCY = 2;
 const CURSOR_SETTING = "nodeSyncCursor";
 const ERROR_LIMIT = 500;
 /** An unchanged node still gets a heartbeat write so the admin view is not stuck on an old check. */
-const NODE_REFRESH_MS = 5 * 60 * 1000;
+const NODE_REFRESH_MS = 30 * 60 * 1000;
 
 export interface NodeSyncResult {
   nodeId: string;
@@ -198,7 +198,7 @@ export async function syncNode(store: DocumentStore, env: RuntimeEnv, node: Node
     mapping.syncError = mapping.syncStatus === "synced" ? null : mappingErrors.get(mapping.id) ?? null;
     // Only persist a mapping the sync actually changed. Rewriting the identical document costs a
     // table row plus its index row on every cron tick and is the largest D1 write consumer here.
-    if (JSON.stringify(mapping) === storedMappings.get(mapping.id)) continue;
+    if (!shouldPersistMapping(storedMappings.get(mapping.id) ?? "", mapping)) continue;
     mapping.updatedAt = now;
     await store.put("clients", mapping.id, mapping);
   }
@@ -223,10 +223,11 @@ export async function syncNode(store: DocumentStore, env: RuntimeEnv, node: Node
 
 /**
  * Cron entry point: reconciles every enabled node against the manager's accounts. Nodes are taken
- * in a rotating cursor so a large fleet still finishes every node within a few ticks, and the job
- * holds a lease so one-minute ticks cannot overlap.
+ * in a rotating window so a large fleet still finishes every node within a few ticks, and the job
+ * holds a lease so overlapping ticks cannot run twice. The schedule passes a run number so the
+ * rotation needs no cursor row written on every tick; manual calls fall back to the stored cursor.
  */
-export async function runNodeSync(env: RuntimeEnv): Promise<{ nodes: number; written: number; unchanged: number; disabled: number; failed: number }> {
+export async function runNodeSync(env: RuntimeEnv, runIndex?: number): Promise<{ nodes: number; written: number; unchanged: number; disabled: number; failed: number }> {
   const summary = { nodes: 0, written: 0, unchanged: 0, disabled: 0, failed: 0 };
   const store = getStore(env);
   const owner = crypto.randomUUID();
@@ -239,8 +240,9 @@ export async function runNodeSync(env: RuntimeEnv): Promise<{ nodes: number; wri
     const stored = await readSetting<unknown>(store, CURSOR_SETTING, 0);
     const cursor = typeof stored === "number" && Number.isInteger(stored) && stored >= 0 ? stored % nodes.length : 0;
     const count = Math.min(NODES_PER_RUN, nodes.length);
-    const selected = Array.from({ length: count }, (_, offset) => nodes[(cursor + offset) % nodes.length]!);
-    await writeSetting(store, CURSOR_SETTING, (cursor + count) % nodes.length);
+    const start = runIndex === undefined ? cursor : (runIndex * NODES_PER_RUN) % nodes.length;
+    const selected = Array.from({ length: count }, (_, offset) => nodes[(start + offset) % nodes.length]!);
+    if (runIndex === undefined) await writeSetting(store, CURSOR_SETTING, (cursor + count) % nodes.length);
     const results: NodeSyncResult[] = [];
     for (let offset = 0; offset < selected.length; offset += NODE_CONCURRENCY) {
       const batch = selected.slice(offset, offset + NODE_CONCURRENCY);

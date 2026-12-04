@@ -77,12 +77,13 @@ const node = { id: "node-1", enabled: false } as NodeRecord;
 
 describe("syncClientToNodes", () => {
   it("keeps disabled previously synced nodes in the retry set", async () => {
+    const current = structuredClone(mapping);
     const store = new MemoryStore([
-      ["users", user.id, user], ["inbounds", inbound.id, inbound], ["clients", mapping.id, mapping],
+      ["users", user.id, user], ["inbounds", inbound.id, inbound], ["clients", current.id, current],
       ["inbound-node-bindings", binding.id, binding], ["nodes", node.id, node],
     ]);
 
-    await syncClientToNodes(store, {} as never, mapping);
+    await syncClientToNodes(store, {} as never, current);
 
     expect(await store.get<ClientMapping>("clients", mapping.id)).toMatchObject({
       syncedNodes: ["node-1"],
@@ -93,14 +94,15 @@ describe("syncClientToNodes", () => {
 
   it("keeps previously synced nodes when panel synchronization fails", async () => {
     const enabledNode = { ...node, enabled: true } as NodeRecord;
+    const current = structuredClone(mapping);
     const store = new MemoryStore([
-      ["users", user.id, user], ["inbounds", inbound.id, inbound], ["clients", mapping.id, mapping],
+      ["users", user.id, user], ["inbounds", inbound.id, inbound], ["clients", current.id, current],
       ["inbound-node-bindings", binding.id, binding], ["nodes", enabledNode.id, enabledNode],
     ]);
     const connect = vi.spyOn(ThreeXuiClient, "connect").mockRejectedValue(new Error("panel offline"));
 
     try {
-      await syncClientToNodes(store, {} as never, mapping);
+      await syncClientToNodes(store, {} as never, current);
     } finally {
       connect.mockRestore();
     }

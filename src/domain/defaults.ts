@@ -102,6 +102,7 @@ export const defaultSettings: Record<string, unknown> = {
   notifyAccountCleanup: false,
   timezone: "UTC",
   trafficSampleCursor: 0,
+  jobIntervalMinutes: 10,
 };
 
 export async function ensureDefaultPlan(store: DocumentStore): Promise<void> {

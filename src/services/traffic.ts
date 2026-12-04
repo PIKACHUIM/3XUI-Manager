@@ -168,7 +168,7 @@ async function repairMissingClients(store: D1Store, env: RuntimeEnv, missing: Cl
   return { repaired, failed };
 }
 
-export async function runTrafficCollection(env: RuntimeEnv): Promise<void> {
+export async function runTrafficCollection(env: RuntimeEnv, runIndex?: number): Promise<void> {
   if ((env.STORAGE_DRIVER ?? "d1").toLowerCase() !== "d1" || !env.DB) {
     console.info(JSON.stringify({ event: "traffic_metering_unavailable", reason: "D1 is required for atomic traffic accounting and quota enforcement." }));
     return;
@@ -188,9 +188,13 @@ export async function runTrafficCollection(env: RuntimeEnv): Promise<void> {
     const cursorValue = await readSetting<unknown>(store, "trafficSampleCursor", 0);
     const cursor = typeof cursorValue === "number" && Number.isInteger(cursorValue) && cursorValue >= 0 ? cursorValue % Math.max(sampleNodes.length, 1) : 0;
     const selectedCount = Math.min(NODES_PER_RUN, sampleNodes.length);
-    const selectedNodes = Array.from({ length: selectedCount }, (_, offset) => sampleNodes[(cursor + offset) % sampleNodes.length]!);
-    const nextCursor = (cursor + selectedCount) % Math.max(sampleNodes.length, 1);
-    await writeSetting(store, "trafficSampleCursor", nextCursor);
+    // The cron path derives the rotation from its run number, so sampling no longer needs a
+    // settings row written on every tick. Manual calls keep the stored cursor.
+    const start = runIndex === undefined
+      ? cursor
+      : (runIndex * NODES_PER_RUN) % Math.max(sampleNodes.length, 1);
+    const selectedNodes = Array.from({ length: selectedCount }, (_, offset) => sampleNodes[(start + offset) % sampleNodes.length]!);
+    if (runIndex === undefined) await writeSetting(store, "trafficSampleCursor", (cursor + selectedCount) % Math.max(sampleNodes.length, 1));
     const inboundById = new Map(inbounds.map((inbound) => [inbound.id, inbound]));
     const mappingsByInbound = new Map<string, ClientMapping[]>();
     for (const mapping of mappings) {
