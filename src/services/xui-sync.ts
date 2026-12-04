@@ -3,7 +3,7 @@ import { randomToken, encryptSecret } from "../domain/security";
 import { servesPlan } from "../domain/defaults";
 import type { ClientMapping, Inbound, InboundNodeBinding, NodeRecord, User } from "../domain/types";
 import type { DocumentStore, Page } from "../storage/store";
-import { ThreeXuiClient, type XuiInbound } from "../adapters/xui/client";
+import { ThreeXuiClient, clientQuota, quotaMatches, readPanelClients, type XuiInbound } from "../adapters/xui/client";
 import { syncWireGuardPeer } from "./wireguard";
 
 async function listAll<T>(store: DocumentStore, collection: string, prefix?: string): Promise<T[]> {
@@ -172,14 +172,29 @@ export async function syncUserEntitlements(store: DocumentStore, env: RuntimeEnv
       }
       return usageByInbound.get(panelInboundId) ?? null;
     };
+    const panelClientsByInbound = new Map<number, Map<string, Record<string, unknown>> | null>();
+    const panelClientsFor = (panelInboundId: number): Map<string, Record<string, unknown>> | null => {
+      if (!panelClientsByInbound.has(panelInboundId)) panelClientsByInbound.set(panelInboundId, readPanelClients(panelInbounds, panelInboundId));
+      return panelClientsByInbound.get(panelInboundId) ?? null;
+    };
     for (const task of nodeTasks) {
       const binding = task.bindingsByNode.get(nodeId);
       try {
         if (task.inbound.protocol.toLowerCase() === "wireguard") {
           // WireGuard has no per-client records: the account owns one peer with its own key pair.
           if (binding) await syncWireGuardPeer(store, client, task.mapping, task.inbound, nodeId, binding.panelInboundId, task.eligible);
-        } else if (!task.eligible) await client.disableClient(task.mapping);
-        else if (binding) await client.upsertClient(task.mapping, task.inbound, binding, user, usageFor(binding.panelInboundId)?.get(task.mapping.email));
+        } else if (!task.eligible) {
+          const existing = binding ? panelClientsFor(binding.panelInboundId)?.get(task.mapping.email) : undefined;
+          if (existing?.enable !== false) await client.disableClient(task.mapping);
+        } else if (binding) {
+          const used = usageFor(binding.panelInboundId)?.get(task.mapping.email);
+          const existing = panelClientsFor(binding.panelInboundId)?.get(task.mapping.email);
+          // Only call the panel when the row actually drifted; a retry that finds the client already
+          // in step must not spend a subrequest (or another tick's repair) on the same write.
+          if (!existing || !quotaMatches(existing, clientQuota(task.mapping, task.inbound, user, used))) {
+            await client.upsertClient(task.mapping, task.inbound, binding, user, used);
+          }
+        }
         task.nodeResults.add(nodeId);
         task.inboundSuccess += 1;
         success += 1;
@@ -228,15 +243,20 @@ export async function syncClientToNodes(store: DocumentStore, env: RuntimeEnv, m
       const client = await ThreeXuiClient.connect(env, node);
       if (inbound.protocol.toLowerCase() === "wireguard") {
         await syncWireGuardPeer(store, client, mapping, inbound, binding.nodeId, binding.panelInboundId, mapping.enable && user.enabled && hasTraffic);
-      } else if (!mapping.enable || !user.enabled || !hasTraffic) await client.disableClient(mapping);
-      else {
+      } else {
+        const panelInbounds = await client.listInbounds();
         let used: number | undefined;
         try {
-          used = client.readClientUsage(await client.listInbounds(), binding.panelInboundId).get(mapping.email);
+          used = client.readClientUsage(panelInbounds, binding.panelInboundId).get(mapping.email);
         } catch {
           used = undefined;
         }
-        await client.upsertClient(mapping, inbound, binding, user, used);
+        const existing = readPanelClients(panelInbounds, binding.panelInboundId)?.get(mapping.email);
+        if (!mapping.enable || !user.enabled || !hasTraffic) {
+          if (existing?.enable !== false) await client.disableClient(mapping);
+        } else if (!existing || !quotaMatches(existing, clientQuota(mapping, inbound, user, used))) {
+          await client.upsertClient(mapping, inbound, binding, user, used);
+        }
       }
       syncedNodes.push(node.id);
       success += 1;
