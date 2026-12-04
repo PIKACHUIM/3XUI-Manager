@@ -8,7 +8,6 @@ import { syncUserEntitlements } from "./xui-sync";
 const LEASE = "entitlement-reconcile";
 const LEASE_MS = 55_000;
 const USERS_PER_RUN = 10;
-const FULL_SWEEP_MS = 6 * 60 * 60 * 1000;
 
 async function listAll<T>(store: DocumentStore, collection: string, prefix?: string): Promise<T[]> {
   const items: T[] = [];
@@ -86,7 +85,6 @@ export async function runEntitlementReconciliation(env: RuntimeEnv): Promise<Rec
         // A WireGuard mapping only becomes usable once its peer credentials exist; inbound enabled
         // after the last sync (or migrated from an older build) still needs one more pass.
         if (inbound.protocol.toLowerCase() === "wireguard" && !mapping.wgPublicKey) { needsSync = true; priority = Math.max(priority, 3); break; }
-        if (now - Date.parse(mapping.updatedAt || mapping.createdAt) > FULL_SWEEP_MS) { needsSync = true; priority = Math.max(priority, 1); break; }
       }
       if (!needsSync && owned.some((mapping) => mapping.enable && !eligible.some((inbound) => inbound.id === mapping.inboundId))) {
         needsSync = true;

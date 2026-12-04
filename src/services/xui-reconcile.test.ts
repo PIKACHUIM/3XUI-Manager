@@ -101,12 +101,14 @@ beforeEach(() => {
 });
 
 describe("runEntitlementReconciliation", () => {
-  it("leaves freshly synced users alone", async () => {
+  it("leaves consistently synced users alone", async () => {
     const owner = user("user-1");
     harness.store = new MemoryStore([
       ["users", owner.id, owner], ["inbounds", inbound.id, inbound],
       ["inbound-node-bindings", "inbound-1:node-1", binding("node-1")],
-      ["clients", `${owner.id}:${inbound.id}`, mapping(owner.id, { updatedAt: new Date().toISOString() })],
+      // No timestamp-based sweep: node sync already reconciles the panel every tick, so an old but
+      // consistent mapping must not be re-synced (that rewrite is what exhausted the D1 write quota).
+      ["clients", `${owner.id}:${inbound.id}`, mapping(owner.id, { updatedAt: now })],
     ]);
 
     expect(await runEntitlementReconciliation(env)).toMatchObject({ scanned: 1, due: 0, synced: 0, failed: 0 });
@@ -166,8 +168,8 @@ describe("runEntitlementReconciliation", () => {
       ["users", admin.id, admin], ["users", idleAdmin.id, idleAdmin],
       ["inbounds", inbound.id, inbound],
       ["inbound-node-bindings", "inbound-1:node-1", binding("node-1")],
-      // Stale mapping: the admin's client row is due for the periodic quota refresh.
-      ["clients", `${admin.id}:${inbound.id}`, mapping(admin.id, { updatedAt: now })],
+      // Drifted mapping: the admin's client row still needs a repair pass.
+      ["clients", `${admin.id}:${inbound.id}`, mapping(admin.id, { syncStatus: "partial", syncedNodes: [] })],
     ]);
 
     expect(await runEntitlementReconciliation(env)).toMatchObject({ scanned: 2, due: 1, synced: 1 });

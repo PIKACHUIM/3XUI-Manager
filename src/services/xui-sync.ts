@@ -75,8 +75,8 @@ export async function syncUserEntitlements(store: DocumentStore, env: RuntimeEnv
       await store.put("clients", mapping.id, mapping);
     }
     if (!mapping) continue;
+    const storedMapping = JSON.stringify(mapping);
     mapping.enable = eligible;
-    mapping.updatedAt = now;
     const bindings = await listAll<InboundNodeBinding>(store, "inbound-node-bindings", `${inbound.id}:`);
     const nodeResults: string[] = [];
     const previouslySyncedNodes = new Set(mapping.syncedNodes ?? []);
@@ -118,6 +118,9 @@ export async function syncUserEntitlements(store: DocumentStore, env: RuntimeEnv
     mapping.syncedNodes = [...new Set(nodeResults)];
     mapping.syncStatus = bindingNodeIds.size === 0 ? "pending" : inboundFailed === 0 ? "synced" : inboundSuccess > 0 ? "partial" : "failed";
     mapping.syncError = inboundErrors.map((item) => `${item.nodeId}: ${item.message}`).join("; ").slice(0, 500) || null;
+    // A retry that reaches the same state must not rewrite the row: repairs and quota retries call
+    // this every cron tick, and each app_records upsert costs a table row plus its index row.
+    if (JSON.stringify(mapping) === storedMapping) continue;
     mapping.updatedAt = now;
     await store.put("clients", mapping.id, mapping);
   }
@@ -129,6 +132,7 @@ export async function syncClientToNodes(store: DocumentStore, env: RuntimeEnv, m
   const user = await store.get<User>("users", mapping.userId);
   if (!inbound || !user) throw new Error("Client mapping has no matching user or inbound.");
   const bindings = await listAll<InboundNodeBinding>(store, "inbound-node-bindings", `${inbound.id}:`);
+  const storedMapping = JSON.stringify(mapping);
   let success = 0;
   let failed = 0;
   const errors: SyncResult["errors"] = [];
@@ -160,6 +164,7 @@ export async function syncClientToNodes(store: DocumentStore, env: RuntimeEnv, m
   mapping.syncedNodes = syncedNodes;
   mapping.syncStatus = failed === 0 && bindings.length > 0 ? "synced" : success > 0 ? "partial" : "failed";
   mapping.syncError = errors.map((item) => `${item.nodeId}: ${item.message}`).join("; ").slice(0, 500) || null;
+  if (JSON.stringify(mapping) === storedMapping) return { status: mapping.syncStatus, success, failed, errors };
   mapping.updatedAt = new Date().toISOString();
   await store.put("clients", mapping.id, mapping);
   return { status: mapping.syncStatus, success, failed, errors };
