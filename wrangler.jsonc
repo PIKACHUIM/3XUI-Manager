@@ -29,7 +29,9 @@
     "APP_NAME": "3XUI Manager"
   },
   "triggers": {
-    "crons": ["* * * * *"]
+    // Every five minutes: the traffic/nodes/lifecycle/reconcile jobs in this Worker each write to D1,
+    // and a one-minute tick spends the whole free row-write budget (100k/day) within hours.
+    "crons": ["*/5 * * * *"]
   },
   "observability": {
     "enabled": true,
