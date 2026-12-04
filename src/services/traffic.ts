@@ -10,9 +10,11 @@ const JOB_NAME = "traffic-collector";
 const LEASE_MS = 4 * 60 * 1000;
 // Every node uses username/password logins here, costing three subrequests per connect. Keeping the
 // batch small leaves room for the repair pass inside the Workers Free 50-subrequest invocation.
-const NODES_PER_RUN = 5;
+const NODES_PER_RUN = 4;
 const NODE_CONCURRENCY = 4;
-const REPAIRS_PER_RUN = 10;
+// Each repair syncs a whole account; keep it small so repairs fit beside the sampling calls in the
+// same invocation budget. Missing clients are re-detected on the next tick.
+const REPAIRS_PER_RUN = 2;
 
 async function listAll<T>(store: DocumentStore, collection: string): Promise<T[]> {
   const items: T[] = [];
