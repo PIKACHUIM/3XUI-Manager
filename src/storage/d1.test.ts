@@ -260,9 +260,9 @@ describe("D1Store traffic accounting", () => {
       await runTrafficCollection(env);
       await runTrafficCollection(env);
 
-      expect(selected.slice(0, 8)).toEqual(nodeIds.slice(0, 8));
-      expect(selected.slice(8, 16)).toEqual([...nodeIds.slice(8), ...nodeIds.slice(0, 6)]);
-      expect(selected.slice(16, 24)).toEqual([...nodeIds.slice(6), ...nodeIds.slice(0, 4)]);
+      expect(selected.slice(0, 5)).toEqual(nodeIds.slice(0, 5));
+      expect(selected.slice(5, 10)).toEqual(nodeIds.slice(5, 10));
+      expect(selected.slice(10, 15)).toEqual(nodeIds.slice(0, 5));
     } finally {
       connect.mockRestore();
     }

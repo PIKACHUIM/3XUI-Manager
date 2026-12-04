@@ -8,7 +8,9 @@ import { syncUserEntitlements } from "./xui-sync";
 
 const JOB_NAME = "traffic-collector";
 const LEASE_MS = 4 * 60 * 1000;
-const NODES_PER_RUN = 8;
+// Every node uses username/password logins here, costing three subrequests per connect. Keeping the
+// batch small leaves room for the repair pass inside the Workers Free 50-subrequest invocation.
+const NODES_PER_RUN = 5;
 const NODE_CONCURRENCY = 4;
 const REPAIRS_PER_RUN = 10;
 

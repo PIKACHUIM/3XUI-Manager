@@ -9,7 +9,9 @@ import { syncWireGuardPeer } from "./wireguard";
 
 const JOB_NAME = "node-sync";
 const LEASE_MS = 4 * 60 * 1000;
-const NODES_PER_RUN = 6;
+// Username/password logins cost three subrequests per node, so the batch stays small enough to fit
+// the remaining invocation budget beside the traffic sampler.
+const NODES_PER_RUN = 4;
 const NODE_CONCURRENCY = 2;
 const CURSOR_SETTING = "nodeSyncCursor";
 const ERROR_LIMIT = 500;
