@@ -7,7 +7,9 @@ import { syncUserEntitlements } from "./xui-sync";
 
 const LEASE = "entitlement-reconcile";
 const LEASE_MS = 55_000;
-const USERS_PER_RUN = 10;
+// Reconciliation shares its invocation with the lifecycle pass only, so a small batch is enough to
+// converge while keeping total panel subrequests inside the Workers Free limit.
+const USERS_PER_RUN = 3;
 
 async function listAll<T>(store: DocumentStore, collection: string, prefix?: string): Promise<T[]> {
   const items: T[] = [];

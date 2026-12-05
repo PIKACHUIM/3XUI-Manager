@@ -12,9 +12,9 @@ const LEASE_MS = 4 * 60 * 1000;
 // batch small leaves room for the repair pass inside the Workers Free 50-subrequest invocation.
 const NODES_PER_RUN = 4;
 const NODE_CONCURRENCY = 4;
-// Each repair syncs a whole account; keep it small so repairs fit beside the sampling calls in the
-// same invocation budget. Missing clients are re-detected on the next tick.
-const REPAIRS_PER_RUN = 2;
+// Each repair syncs a whole account; keeping it to one leaves room for sampling in the same
+// invocation budget. A client still missing is re-detected on the next collect tick.
+const REPAIRS_PER_RUN = 1;
 
 async function listAll<T>(store: DocumentStore, collection: string): Promise<T[]> {
   const items: T[] = [];

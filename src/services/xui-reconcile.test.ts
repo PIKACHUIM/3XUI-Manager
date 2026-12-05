@@ -200,7 +200,7 @@ describe("runEntitlementReconciliation", () => {
     expect(harness.sync).not.toHaveBeenCalled();
   });
 
-  it("caps each run at ten users", async () => {
+  it("caps each run at a small batch", async () => {
     const seed: Array<[string, string, unknown]> = [
       ["inbounds", inbound.id, inbound],
       ["inbound-node-bindings", "inbound-1:node-1", binding("node-1")],
@@ -211,8 +211,8 @@ describe("runEntitlementReconciliation", () => {
     harness.store = new MemoryStore(seed);
 
     const result = await runEntitlementReconciliation(env);
-    expect(result).toMatchObject({ scanned: 12, due: 12, synced: 10, failed: 0 });
-    expect(harness.sync).toHaveBeenCalledTimes(10);
+    expect(result).toMatchObject({ scanned: 12, due: 12, synced: 3, failed: 0 });
+    expect(harness.sync).toHaveBeenCalledTimes(3);
   });
 
   it("counts failed synchronisations without aborting the batch", async () => {

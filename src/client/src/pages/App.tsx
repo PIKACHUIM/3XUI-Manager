@@ -2267,7 +2267,7 @@ function SystemPage({ t, locale, onSaved, onLocale, onAction }: {
         {toggleRow("emailVerificationRequired", say(locale, "需要邮箱验证", "Require email verification"), "")}
         {inputRow("defaultBalance", say(locale, "新账户初始余额", "Starting balance"), "", { suffix: "USD" })}
         {inputRow("timezone", say(locale, "签到时区", "Check-in time zone"), "", { placeholder: "Asia/Shanghai" })}
-        {inputRow("jobIntervalMinutes", say(locale, "后台任务周期", "Maintenance interval"), say(locale, "流量采样与节点同步的间隔分钟数，最低 5 分钟（按 5 分钟取整）。周期越长，D1 写入越少。", "Minutes between traffic sampling and node syncs. Minimum 5, rounded up to a 5-minute step. Longer intervals write less to D1."), { type: "number", min: 5, max: 1440, step: "5", suffix: say(locale, "分钟", "min") })}
+        {inputRow("jobIntervalMinutes", say(locale, "后台任务周期", "Maintenance interval"), say(locale, "分钟，最低 5，按 5 分钟取整。采集与维护任务分两组执行；设为 5 时会交替进行，各组约 10 分钟一次。周期越长，D1 写入越少。", "Minutes, minimum 5, rounded to a 5-minute step. Collection and maintenance run as separate groups; at 5 they alternate, so each group runs about every 10 minutes. Longer intervals write less to D1."), { type: "number", min: 5, max: 1440, step: "5", suffix: say(locale, "分钟", "min") })}
       </div>}
       {draft && tab === "security" && <div className="settings-grid">
         {inputRow("turnstileSiteKey", "Turnstile Site Key", "")}
