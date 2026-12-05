@@ -156,9 +156,10 @@ describe("runEntitlementReconciliation", () => {
     ]);
 
     const result = await runEntitlementReconciliation(env);
-    expect(result).toMatchObject({ scanned: 4, due: 3, synced: 3, failed: 0 });
+    expect(result).toMatchObject({ scanned: 4, due: 3, synced: 1, failed: 0 });
     const synced = (harness.sync as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[2]);
-    expect(synced.sort()).toEqual([expired.id, missing.id, partial.id].sort());
+    expect(synced).toHaveLength(1);
+    expect([expired.id, missing.id, partial.id]).toContain(synced[0]);
   });
 
   it("keeps staff accounts in step once they own panel clients", async () => {
@@ -211,8 +212,8 @@ describe("runEntitlementReconciliation", () => {
     harness.store = new MemoryStore(seed);
 
     const result = await runEntitlementReconciliation(env);
-    expect(result).toMatchObject({ scanned: 12, due: 12, synced: 3, failed: 0 });
-    expect(harness.sync).toHaveBeenCalledTimes(3);
+    expect(result).toMatchObject({ scanned: 12, due: 12, synced: 1, failed: 0 });
+    expect(harness.sync).toHaveBeenCalledTimes(1);
   });
 
   it("counts failed synchronisations without aborting the batch", async () => {

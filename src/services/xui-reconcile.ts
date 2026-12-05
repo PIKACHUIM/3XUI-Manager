@@ -7,9 +7,10 @@ import { syncUserEntitlements } from "./xui-sync";
 
 const LEASE = "entitlement-reconcile";
 const LEASE_MS = 55_000;
-// Reconciliation shares its invocation with the lifecycle pass only, so a small batch is enough to
-// converge while keeping total panel subrequests inside the Workers Free limit.
-const USERS_PER_RUN = 3;
+// Reconciliation shares its invocation with the lifecycle pass only. One account per maintain tick
+// keeps the panel calls inside the Workers Free 50-subrequest limit; due accounts rotate on the next
+// ticks, so a small drift still converges within a few cycles.
+const USERS_PER_RUN = 1;
 
 async function listAll<T>(store: DocumentStore, collection: string, prefix?: string): Promise<T[]> {
   const items: T[] = [];
@@ -37,7 +38,7 @@ type DueUser = { user: User; priority: number; updatedAt: number };
  * quota, or mappings that no longer belong to the current plan. Runs under a lease so the
  * one-minute cron cannot overlap, and only takes a bounded batch per tick.
  */
-export async function runEntitlementReconciliation(env: RuntimeEnv): Promise<ReconcileResult> {
+export async function runEntitlementReconciliation(env: RuntimeEnv, runIndex = 0): Promise<ReconcileResult> {
   const empty: ReconcileResult = { scanned: 0, due: 0, synced: 0, failed: 0 };
   const store = getStore(env);
   const owner = crypto.randomUUID();
@@ -102,7 +103,9 @@ export async function runEntitlementReconciliation(env: RuntimeEnv): Promise<Rec
     }
 
     due.sort((a, b) => b.priority - a.priority || a.updatedAt - b.updatedAt);
-    const batch = due.slice(0, USERS_PER_RUN);
+    // Rotate the window so one account that always fails cannot starve the rest of the queue.
+    const start = due.length ? Math.abs(runIndex) % due.length : 0;
+    const batch = [...due.slice(start), ...due.slice(0, start)].slice(0, USERS_PER_RUN);
     let synced = 0;
     let failed = 0;
     for (const entry of batch) {

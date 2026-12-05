@@ -39,7 +39,7 @@ export async function runScheduledJobs(env: RuntimeEnv): Promise<ScheduledJobsRe
     ]
     : [
       ["lifecycle", () => runLifecycleMaintenance(env)],
-      ["reconcile", () => runEntitlementReconciliation(env)],
+      ["reconcile", () => runEntitlementReconciliation(env, tick.runIndex)],
     ];
   const results: Record<string, unknown> = {};
   const errors: Array<{ job: string; message: string }> = [];
