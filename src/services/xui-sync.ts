@@ -27,9 +27,10 @@ export interface SyncResult {
 const ERROR_REFRESH_MS = 30 * 60 * 1000;
 
 /**
- * Whether a sync attempt must be persisted. State changes always win; when only the error text
- * changed, it is refreshed at most every 30 minutes so a panel that keeps failing cannot rewrite
- * the same mapping on every cron tick.
+ * Whether a sync attempt must be persisted. Availability changes (enable, synced nodes, WireGuard
+ * keys) always win and recovery from a degraded state is immediate; churn between degraded labels
+ * or error texts is refreshed at most every 30 minutes, so a panel that keeps failing cannot rewrite
+ * the same mapping on every tick.
  */
 export function shouldPersistMapping(previousDocument: string, mapping: ClientMapping, nowMs = Date.now()): boolean {
   if (JSON.stringify(mapping) === previousDocument) return false;
@@ -39,16 +40,16 @@ export function shouldPersistMapping(previousDocument: string, mapping: ClientMa
   } catch {
     return true;
   }
-  const stateChanged = previous.enable !== mapping.enable
-    || previous.syncStatus !== mapping.syncStatus
+  const availabilityChanged = previous.enable !== mapping.enable
     || JSON.stringify(previous.syncedNodes ?? []) !== JSON.stringify(mapping.syncedNodes ?? [])
     || JSON.stringify(previous.nodeEncryption ?? null) !== JSON.stringify(mapping.nodeEncryption ?? null)
     || (previous.wgPublicKey ?? null) !== (mapping.wgPublicKey ?? null)
     || (previous.wgPrivateKey ?? null) !== (mapping.wgPrivateKey ?? null)
     || JSON.stringify(previous.wgAddresses ?? null) !== JSON.stringify(mapping.wgAddresses ?? null);
-  if (stateChanged) return true;
+  if (availabilityChanged) return true;
   const savedAt = Date.parse(previous.updatedAt);
-  return !Number.isFinite(savedAt) || nowMs - savedAt >= ERROR_REFRESH_MS;
+  if (!Number.isFinite(savedAt) || nowMs - savedAt >= ERROR_REFRESH_MS) return true;
+  return previous.syncStatus === "synced" || mapping.syncStatus === "synced";
 }
 
 interface InboundSyncTask {

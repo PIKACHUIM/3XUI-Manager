@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ThreeXuiClient } from "../adapters/xui/client";
 import type { ClientMapping, Inbound, InboundNodeBinding, NodeRecord, User } from "../domain/types";
 import type { DocumentStore, ListOptions, Page } from "../storage/store";
-import { syncClientToNodes } from "./xui-sync";
+import { syncClientToNodes, shouldPersistMapping } from "./xui-sync";
 
 class MemoryStore implements DocumentStore {
   private readonly records = new Map<string, Map<string, unknown>>();
@@ -202,5 +202,26 @@ describe("syncClientToNodes with WireGuard", () => {
     }
     expect(updates).toHaveLength(1);
     expect((updates[0]?.body.config.settings as { peers: unknown[] }).peers).toEqual([]);
+  });
+});
+
+describe("shouldPersistMapping", () => {
+  const nowMs = Date.parse("2026-12-05T12:00:00.000Z");
+  const base: ClientMapping = { ...mapping, updatedAt: "2026-12-05T11:50:00.000Z" };
+
+  it("skips an identical row", () => {
+    expect(shouldPersistMapping(JSON.stringify(base), { ...base }, nowMs)).toBe(false);
+  });
+
+  it("always persists availability changes", () => {
+    expect(shouldPersistMapping(JSON.stringify(base), { ...base, enable: false }, nowMs)).toBe(true);
+    expect(shouldPersistMapping(JSON.stringify(base), { ...base, syncedNodes: [] }, nowMs)).toBe(true);
+  });
+
+  it("reports a failure immediately but throttles churn between degraded states", () => {
+    const failed: ClientMapping = { ...base, syncStatus: "failed", syncError: "panel offline" };
+    expect(shouldPersistMapping(JSON.stringify(base), failed, nowMs)).toBe(true);
+    expect(shouldPersistMapping(JSON.stringify(failed), { ...failed, syncStatus: "partial", syncError: "timeout" }, nowMs)).toBe(false);
+    expect(shouldPersistMapping(JSON.stringify(failed), { ...failed, syncStatus: "partial", syncError: "timeout" }, nowMs + 31 * 60_000)).toBe(true);
   });
 });
