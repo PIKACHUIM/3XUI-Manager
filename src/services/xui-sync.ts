@@ -63,8 +63,12 @@ interface InboundSyncTask {
   nodeResults: Set<string>;
   inboundSuccess: number;
   inboundFailed: number;
+  deferred: number;
   inboundErrors: SyncResult["errors"];
 }
+
+/** A scheduler resource limit, not a panel state change, so it must not flip a mapping's status. */
+const DEFERRED_MESSAGE = /Too many subrequests/i;
 
 /**
  * Brings one account in line with its plan. Inbounds are grouped by node so the panel is logged into
@@ -86,6 +90,7 @@ export async function syncUserEntitlements(store: DocumentStore, env: RuntimeEnv
   const unexpired = !user.planExpiresAt || Date.parse(user.planExpiresAt) > Date.now();
   let success = 0;
   let failed = 0;
+  let deferred = 0;
   const errors: SyncResult["errors"] = [];
 
   const tasks: InboundSyncTask[] = [];
@@ -125,11 +130,21 @@ export async function syncUserEntitlements(store: DocumentStore, env: RuntimeEnv
       nodeResults: new Set(),
       inboundSuccess: 0,
       inboundFailed: 0,
+      deferred: 0,
       inboundErrors: [],
     });
   }
 
   const recordFailure = (task: InboundSyncTask, nodeId: string, message: string): void => {
+    if (DEFERRED_MESSAGE.test(message)) {
+      // The invocation ran out of subrequests before this node could be checked. Keep the mapping's
+      // last known state; retrying with the same result must not look like a panel failure.
+      deferred += 1;
+      task.deferred += 1;
+      if (task.previousNodes.has(nodeId)) task.nodeResults.add(nodeId);
+      console.error(JSON.stringify({ event: "sync_deferred", nodeId, message }));
+      return;
+    }
     task.inboundFailed += 1;
     task.inboundErrors.push({ nodeId, message });
     failed += 1;
@@ -209,15 +224,18 @@ export async function syncUserEntitlements(store: DocumentStore, env: RuntimeEnv
     const { mapping } = task;
     const expected = task.eligible ? task.bindingsByNode.size : task.previousNodes.size;
     mapping.syncedNodes = [...task.nodeResults];
-    mapping.syncStatus = expected === 0 ? "pending" : task.inboundFailed === 0 ? "synced" : task.inboundSuccess > 0 ? "partial" : "failed";
-    mapping.syncError = task.inboundErrors.map((item) => `${item.nodeId}: ${item.message}`).join("; ").slice(0, 500) || null;
+    // A run that only ran out of subrequests leaves the last verified state untouched.
+    if (task.deferred === 0 || task.inboundFailed > 0) {
+      mapping.syncStatus = expected === 0 ? "pending" : task.inboundFailed === 0 ? "synced" : task.inboundSuccess > 0 ? "partial" : "failed";
+      mapping.syncError = task.inboundErrors.map((item) => `${item.nodeId}: ${item.message}`).join("; ").slice(0, 500) || null;
+    }
     // Repairs and quota retries call this every tick; only changed state (or a stale error text) is
     // worth a row write, since each app_records upsert costs a table row plus its index row.
     if (!shouldPersistMapping(task.storedMapping, mapping)) continue;
     mapping.updatedAt = now;
     await store.put("clients", mapping.id, mapping);
   }
-  return { status: failed === 0 ? "synced" : success > 0 ? "partial" : "failed", success, failed, errors };
+  return { status: failed === 0 ? (deferred > 0 ? "partial" : "synced") : success > 0 ? "partial" : "failed", success, failed, errors };
 }
 
 export async function syncClientToNodes(store: DocumentStore, env: RuntimeEnv, mapping: ClientMapping): Promise<SyncResult> {

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ThreeXuiClient } from "../adapters/xui/client";
 import type { ClientMapping, Inbound, InboundNodeBinding, NodeRecord, User } from "../domain/types";
 import type { DocumentStore, ListOptions, Page } from "../storage/store";
-import { syncClientToNodes, shouldPersistMapping } from "./xui-sync";
+import { syncClientToNodes, syncUserEntitlements, shouldPersistMapping } from "./xui-sync";
 
 class MemoryStore implements DocumentStore {
   private readonly records = new Map<string, Map<string, unknown>>();
@@ -223,5 +223,45 @@ describe("shouldPersistMapping", () => {
     expect(shouldPersistMapping(JSON.stringify(base), failed, nowMs)).toBe(true);
     expect(shouldPersistMapping(JSON.stringify(failed), { ...failed, syncStatus: "partial", syncError: "timeout" }, nowMs)).toBe(false);
     expect(shouldPersistMapping(JSON.stringify(failed), { ...failed, syncStatus: "partial", syncError: "timeout" }, nowMs + 31 * 60_000)).toBe(true);
+  });
+});
+
+describe("syncUserEntitlements deferred runs", () => {
+  const current = (): ClientMapping => ({ ...mapping, syncedNodes: ["node-1"] });
+
+  it("keeps the last verified state when the invocation runs out of subrequests", async () => {
+    const enabledNode = { ...node, enabled: true } as NodeRecord;
+    const row = current();
+    const store = new MemoryStore([
+      ["users", user.id, user], ["inbounds", inbound.id, inbound], ["clients", row.id, row],
+      ["inbound-node-bindings", binding.id, binding], ["nodes", enabledNode.id, enabledNode],
+    ]);
+    const connect = vi.spyOn(ThreeXuiClient, "connect").mockRejectedValue(new Error("3X-UI login failed: Too many subrequests by single Worker invocation."));
+    try {
+      await syncUserEntitlements(store, {} as never, user.id);
+    } finally {
+      connect.mockRestore();
+    }
+    expect(await store.get<ClientMapping>("clients", row.id)).toMatchObject({
+      syncStatus: "synced", syncError: null, syncedNodes: ["node-1"], updatedAt: mapping.updatedAt,
+    });
+  });
+
+  it("still records a real panel failure", async () => {
+    const enabledNode = { ...node, enabled: true } as NodeRecord;
+    const row = current();
+    const store = new MemoryStore([
+      ["users", user.id, user], ["inbounds", inbound.id, inbound], ["clients", row.id, row],
+      ["inbound-node-bindings", binding.id, binding], ["nodes", enabledNode.id, enabledNode],
+    ]);
+    const connect = vi.spyOn(ThreeXuiClient, "connect").mockRejectedValue(new Error("panel offline"));
+    try {
+      await syncUserEntitlements(store, {} as never, user.id);
+    } finally {
+      connect.mockRestore();
+    }
+    expect(await store.get<ClientMapping>("clients", row.id)).toMatchObject({
+      syncStatus: "failed", syncError: "node-1: panel offline",
+    });
   });
 });
