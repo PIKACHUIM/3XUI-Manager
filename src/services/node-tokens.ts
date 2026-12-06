@@ -39,19 +39,24 @@ export async function mintNodeApiToken(store: DocumentStore, env: RuntimeEnv, no
 
 /**
  * Cron backfill: when enabled, mints tokens for a few enabled nodes per maintain tick and rotates
- * the queue, so provisioning never runs many panel logins in one invocation.
+ * the queue, so provisioning never runs many panel logins in one invocation. Nodes that failed for
+ * a non-transient reason are left alone for half an hour instead of being retried every tick.
  */
 export async function runAutoProvisionApiTokens(
   store: DocumentStore,
   env: RuntimeEnv,
   runIndex: number,
-  limit = 4,
+  limit = 3,
 ): Promise<{ enabled: boolean; created: number; failed: number; remaining: number }> {
   if (!(await readSetting<boolean>(store, "autoProvisionApiTokens", false))) {
     return { enabled: false, created: 0, failed: 0, remaining: 0 };
   }
+  const recentlyFailed = (node: NodeRecord): boolean => {
+    const at = Date.parse(node.updatedAt);
+    return Boolean(node.lastError) && Number.isFinite(at) && Date.now() - at < 30 * 60_000 && !/Too many subrequests/i.test(node.lastError!);
+  };
   const nodes = (await listCollection<NodeRecord>(store, "nodes"))
-    .filter((node) => node.enabled && !node.apiTokenEncrypted)
+    .filter((node) => node.enabled && !node.apiTokenEncrypted && !recentlyFailed(node))
     .sort((left, right) => left.id.localeCompare(right.id));
   if (!nodes.length) return { enabled: true, created: 0, failed: 0, remaining: 0 };
   const start = Math.abs(runIndex) % nodes.length;
