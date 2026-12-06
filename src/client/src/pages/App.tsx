@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, ArrowRight, ArrowUpRight, Bell, Check, ChevronDown,
-  ChevronLeft, ChevronRight, Command, CreditCard, Globe2, Gauge,
+  ChevronLeft, ChevronRight, Command, CreditCard, Globe2, Gauge, KeyRound,
   Layers, LayoutDashboard, Link2, LifeBuoy, LogOut, Menu, Moon, MoreHorizontal, Network, Palette, Pencil, Plus, Power,
   Search, Settings2, ShieldCheck, Sun, Trash2, Users,
   Wallet, Wifi, X, Zap, type LucideIcon
@@ -81,7 +81,7 @@ function siteTitleOf(config: PublicConfig | null): string {
 type ApiPlan = { id: string; name: string; description: string; group: string; level: number; trafficBytes: number; validityDays: number; priceMinor: number; currency: string; resetUnit: string; resetInterval: number; resetAtHour: number; resetWeekday: number; resetMonthDay: number; enabled: boolean; isDefault: boolean; allowPaidUpgrade: boolean; hidden?: boolean };
 type AdminDashboardData = { users: number; activeUsers: number; activeSubscriptions: number; revenueMinor: number; currency: string; nodesOnline: number; nodesTotal: number; plans: number; pendingOrders: number };
 type AdminUserRecord = { id: string; email: string; role: "admin" | "user"; enabled: boolean; balanceMinor: number; planId: string; planExpiresAt: string | null; planTrafficBytes: number; billedBytes: number; createdAt: string };
-type AdminNodeRecord = { id: string; name: string; region: string; sortIndex?: number; panelUrl: string; publicAddress: string; username: string; basePath: string; status: string; inboundCount: number; enabled: boolean; lastCheckedAt: string | null; syncStatus: string };
+type AdminNodeRecord = { id: string; name: string; region: string; sortIndex?: number; panelUrl: string; publicAddress: string; username: string; basePath: string; status: string; inboundCount: number; enabled: boolean; lastCheckedAt: string | null; syncStatus: string; hasApiToken?: boolean };
 type AdminInboundRecord = { id: string; name: string; protocol: string; network: string; port: number; minimumLevel: number; multiplier: number; enabled: boolean; planEnabled?: boolean; planIds?: string[]; listen?: string; total?: number; expiryTime?: number; trafficReset?: string; trafficResetDay?: number; tag?: string; shareAddrStrategy?: string; shareAddr?: string; subSortIndex?: number; excludeFromSub?: boolean; disableFlow?: boolean; defaultFlow?: string; config: Record<string, unknown> };
 type AdminInboundBinding = { id: string; inboundId: string; nodeId: string; panelInboundId: number };
 type AdminInboundStats = { inboundId: string; nodes: number; clients: number };
@@ -466,6 +466,7 @@ function DashboardApp({ sessionUser, publicConfig, onSettingsSaved, onLogout }: 
   const [keepInboundConfig, setKeepInboundConfig] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [mintingTokens, setMintingTokens] = useState(false);
   const t = useText(locale);
   const canAdmin = sessionUser.role === "admin";
   const changeLocale = (next: Locale) => {
@@ -851,6 +852,36 @@ function DashboardApp({ sessionUser, publicConfig, onSettingsSaved, onLogout }: 
       setApiError(error instanceof Error ? error.message : "The node test failed.");
     }
   };
+  const mintNodeTokens = async () => {
+    if (mintingTokens) return;
+    const pending = adminNodes.filter((node) => node.enabled && !node.hasApiToken).map((node) => node.id);
+    if (!pending.length) {
+      flash(say(locale, "所有节点都已配置 API Token。", "Every node already has an API token."));
+      return;
+    }
+    setMintingTokens(true);
+    try {
+      let created = 0;
+      let failed = 0;
+      for (let offset = 0; offset < pending.length; offset += 5) {
+        const result = await apiRequest<{ created: number; results: Array<{ status: string }> }>("/api/admin/nodes/api-tokens", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: pending.slice(offset, offset + 5) }),
+        });
+        created += result.created;
+        failed += result.results.filter((item) => item.status === "failed").length;
+      }
+      setRefreshToken((value) => value + 1);
+      flash(failed
+        ? phrase(locale, "已创建 {n} 个 Token，{m} 个失败（详见节点错误）", "Created {n} tokens, {m} failed (see node errors)", { n: created, m: failed })
+        : phrase(locale, "已为 {n} 个节点创建 API Token", "Created API tokens for {n} nodes", { n: created }));
+    } catch (error) {
+      flash(error instanceof Error ? error.message : say(locale, "生成 API Token 失败。", "Could not create API tokens."));
+    } finally {
+      setMintingTokens(false);
+    }
+  };
   const saveAdminRecord = async (kind: AdminCreateKind, body: Record<string, unknown>, id?: string) => {
     const resource = kind === "node" ? "nodes" : kind === "inbound" ? "inbounds" : kind === "plan" ? "plans" : "users";
     const endpoint = `/api/admin/${resource}${id ? `/${encodeURIComponent(id)}` : ""}`;
@@ -937,7 +968,7 @@ function DashboardApp({ sessionUser, publicConfig, onSettingsSaved, onLogout }: 
           {planUser && <UserPlanDialog t={t} locale={locale} user={planUser} plans={adminPlans} onClose={() => setPlanUser(null)} onSaved={(message) => { setPlanUser(null); setRefreshToken((value) => value + 1); flash(message); }} />}
           {overview && !overview.capabilities.trafficMetering && <div className="auth-message" role="status">{say(locale, "当前存储模式不支持可靠流量计量或配额强制。", "Reliable traffic metering and quota enforcement are unavailable with this storage mode.")}</div>}
           {page === "overview" && (admin ? <AdminDashboard t={t} locale={locale} dashboard={adminDashboard} users={filteredUsers} inboundCount={adminInbounds.length} onNavigate={setPage} /> : overview ? <UserDashboard t={t} locale={locale} overview={overview} nodes={userDisplayNodes} recentOrders={orderDisplayRows} onNavigate={setPage} onCopy={copyLink} /> : null)}
-          {page === "nodes" && <NodesPage t={t} locale={locale} rows={visibleNodes} admin={admin} onOrder={(id, order) => saveAdminOrder("nodes", id, order)} onClearSearch={() => setSearch("")} onEdit={(id) => setEditor({ kind: "node", id })} onToggle={(id, enabled) => { void mutateAdmin(`/api/admin/nodes/${encodeURIComponent(id)}`, "PATCH", { enabled }); }} onTest={(id) => { void testAdminNode(id); }} />}
+          {page === "nodes" && <NodesPage t={t} locale={locale} rows={visibleNodes} admin={admin} onOrder={(id, order) => saveAdminOrder("nodes", id, order)} onClearSearch={() => setSearch("")} onEdit={(id) => setEditor({ kind: "node", id })} onToggle={(id, enabled) => { void mutateAdmin(`/api/admin/nodes/${encodeURIComponent(id)}`, "PATCH", { enabled }); }} onTest={(id) => { void testAdminNode(id); }} onMintTokens={() => { void mintNodeTokens(); }} mintingTokens={mintingTokens} />}
           {page === "users" && <UsersPage t={t} locale={locale} rows={filteredUsers} onEdit={(id) => setEditor({ kind: "user", id })} onPlan={(id) => setPlanUser(adminUsers.find((user) => user.id === id) ?? null)} onAdjust={(id) => setAdjustUser(adminUsers.find((user) => user.id === id) ?? null)} onToggle={(id, enabled) => { void mutateAdmin(`/api/admin/users/${encodeURIComponent(id)}`, "PATCH", { enabled }); }} />}
           {page === "inbounds" && <InboundsPage t={t} locale={locale} rows={inboundRows} onOrder={(id, order) => saveAdminOrder("inbounds", id, order)} onSync={() => setSyncDialog({})} onEdit={(id) => setEditor({ kind: "inbound", id })} resyncing={resyncingInbound} onResync={(id) => { void resyncAdminInbound(id); }} onDelete={(id) => { setDeleteError(""); setKeepInboundConfig(false); setDeleteInbound(adminInbounds.find((item) => item.id === id) ?? null); }} onToggle={(id, enabled) => { void mutateAdmin(`/api/admin/inbounds/${encodeURIComponent(id)}`, "PATCH", { enabled }); }} />}
           {deleteInbound && <DeleteInboundDialog locale={locale} inbound={deleteInbound} nodes={adminBindings.filter((binding) => binding.inboundId === deleteInbound.id).length} plans={(deleteInbound.planIds ?? []).map((planId) => adminPlans.find((plan) => plan.id === planId)?.name ?? planId)} keepLocal={keepInboundConfig} busy={deleteBusy} error={deleteError} onKeepLocal={setKeepInboundConfig} onCancel={() => { if (!deleteBusy) setDeleteInbound(null); }} onConfirm={() => { void confirmDeleteInbound(); }} />}
@@ -1818,7 +1849,7 @@ function OrderField({ value, name, locale, onSave }: { value: number; name: stri
   </div>;
 }
 
-function NodesPage({ t, locale, rows, admin, onOrder, onClearSearch, onEdit, onToggle, onTest }: { t: TextFn; locale: Locale; rows: DisplayNode[]; admin: boolean; onOrder: (nodeId: string, order: number) => Promise<void>; onClearSearch: () => void; onEdit: (nodeId: string) => void; onToggle: (nodeId: string, enabled: boolean) => void; onTest: (nodeId: string) => void }) {
+function NodesPage({ t, locale, rows, admin, onOrder, onClearSearch, onEdit, onToggle, onTest, onMintTokens, mintingTokens }: { t: TextFn; locale: Locale; rows: DisplayNode[]; admin: boolean; onOrder: (nodeId: string, order: number) => Promise<void>; onClearSearch: () => void; onEdit: (nodeId: string) => void; onToggle: (nodeId: string, enabled: boolean) => void; onTest: (nodeId: string) => void; onMintTokens?: () => void; mintingTokens?: boolean }) {
   const pager = usePager(rows.length);
   const regionLabel = say(locale, "区域", "Region");
   const inboundLabel = say(locale, "入站", "Inbounds");
@@ -1827,7 +1858,10 @@ function NodesPage({ t, locale, rows, admin, onOrder, onClearSearch, onEdit, onT
     ? [t("nodes"), say(locale, "顺序", "Sort order"), regionLabel, inboundLabel, checkedLabel, t("status"), ""]
     : [t("nodes"), regionLabel, t("multiplier"), t("status")];
   return <div className="panel data-panel">
-    <PageToolbar count={phrase(locale, "{n} 个节点", "{n} nodes", { n: rows.length })} action={admin ? <small>{say(locale, "大陆优先；同类数字越小越靠前。", "Mainland first; lower numbers come first within each region group.")}</small> : undefined} />
+    <PageToolbar count={phrase(locale, "{n} 个节点", "{n} nodes", { n: rows.length })} action={admin ? <div className="row-actions">
+      <small>{say(locale, "大陆优先；同类数字越小越靠前。", "Mainland first; lower numbers come first within each region group.")}</small>
+      {onMintTokens && <button className="outline-button small" type="button" disabled={mintingTokens} onClick={onMintTokens}><KeyRound size={14} />{mintingTokens ? say(locale, "生成中…", "Creating…") : say(locale, "生成 API Token", "Create API tokens")}</button>}
+    </div> : undefined} />
     <div className="table-wrap full-table node-table">
       <table>
         <thead><tr>{headers.map((header, index) => <th key={`${header}-${index}`}>{header}</th>)}</tr></thead>
@@ -2129,6 +2163,7 @@ function settingsDraft(settings: Record<string, unknown>): Record<string, string
     referralPercent: number("referralPercent", 0),
     referralValidityDays: number("referralValidityDays", 30),
     jobIntervalMinutes: number("jobIntervalMinutes", 10),
+    autoProvisionApiTokens: flag("autoProvisionApiTokens", false),
     checkinMinRewardGb: String(Number(number("checkinMinTrafficBytes", reward)) / BYTES_PER_GB),
     checkinMaxRewardGb: String(Number(number("checkinMaxTrafficBytes", reward)) / BYTES_PER_GB),
     siteTitle: typeof settings.siteTitle === "string" && settings.siteTitle.trim() ? settings.siteTitle : "3XUI Manager",
@@ -2197,7 +2232,7 @@ function SystemPage({ t, locale, onSaved, onLocale, onAction }: {
         text("publicAppUrl");
         const timezone = String(draft.timezone ?? "").trim();
         if (!timezone) throw new Error(say(locale, "请填写时区名称。", "Enter a time zone name."));
-        Object.assign(payload, { siteTitle, registrationEnabled: isOn("registrationEnabled"), inviteRequired: isOn("inviteRequired"), emailVerificationRequired: isOn("emailVerificationRequired"), defaultBalanceMinor: balance, timezone, jobIntervalMinutes: wholeNumber("jobIntervalMinutes", 5, 1440) });
+        Object.assign(payload, { siteTitle, registrationEnabled: isOn("registrationEnabled"), inviteRequired: isOn("inviteRequired"), emailVerificationRequired: isOn("emailVerificationRequired"), defaultBalanceMinor: balance, timezone, jobIntervalMinutes: wholeNumber("jobIntervalMinutes", 5, 1440), autoProvisionApiTokens: isOn("autoProvisionApiTokens") });
       } else if (tab === "security") {
         text("turnstileSiteKey");
         secret("turnstileSecretKey");
@@ -2268,6 +2303,7 @@ function SystemPage({ t, locale, onSaved, onLocale, onAction }: {
         {inputRow("defaultBalance", say(locale, "新账户初始余额", "Starting balance"), "", { suffix: "USD" })}
         {inputRow("timezone", say(locale, "签到时区", "Check-in time zone"), "", { placeholder: "Asia/Shanghai" })}
         {inputRow("jobIntervalMinutes", say(locale, "后台任务周期", "Maintenance interval"), say(locale, "分钟，最低 5，按 5 分钟取整。采集与维护任务分两组执行；设为 5 时会交替进行，各组约 10 分钟一次。周期越长，D1 写入越少。", "Minutes, minimum 5, rounded to a 5-minute step. Collection and maintenance run as separate groups; at 5 they alternate, so each group runs about every 10 minutes. Longer intervals write less to D1."), { type: "number", min: 5, max: 1440, step: "5", suffix: say(locale, "分钟", "min") })}
+        {toggleRow("autoProvisionApiTokens", say(locale, "自动为节点生成 API Token", "Provision node API tokens automatically"), say(locale, "开启后每轮用节点已保存的密码创建并验证 Token（每次少量、自动轮转），可显著降低面板子请求。", "When enabled, each run mints and verifies tokens for a few nodes using their saved password, in a rotating batch, cutting panel subrequests."))}
       </div>}
       {draft && tab === "security" && <div className="settings-grid">
         {inputRow("turnstileSiteKey", "Turnstile Site Key", "")}

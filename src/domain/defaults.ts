@@ -103,6 +103,7 @@ export const defaultSettings: Record<string, unknown> = {
   timezone: "UTC",
   trafficSampleCursor: 0,
   jobIntervalMinutes: 10,
+  autoProvisionApiTokens: false,
 };
 
 export async function ensureDefaultPlan(store: DocumentStore): Promise<void> {

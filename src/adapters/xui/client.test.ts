@@ -362,3 +362,39 @@ describe("disableClient", () => {
     expect(JSON.parse(update.body!)).toEqual({ email: "u_user-1_in-1", enable: false });
   });
 });
+
+describe("ThreeXuiClient API tokens", () => {
+  it("creates an admin-scope token with the panel session", async () => {
+    const calls: Call[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const call = capture(input, init, calls);
+      if (call.url.endsWith("/csrf-token")) return json({ success: true, obj: "csrf" }, { cookie: "3x-ui=s; Path=/" });
+      if (call.url.endsWith("/login")) return json({ success: true }, { cookie: "3x-ui=s; Path=/" });
+      if (call.url.endsWith("/panel/api/setting/apiTokens/create")) return json({ success: true, obj: { token: "tok-1" } });
+      return json({ success: true, obj: [] });
+    }));
+
+    const client = await ThreeXuiClient.connect(env, await makeNode());
+    await expect(client.createApiToken("3xui-manager")).resolves.toBe("tok-1");
+
+    const created = calls.find((call) => call.url.endsWith("/apiTokens/create"))!;
+    expect(created.method).toBe("POST");
+    expect(created.contentType).toContain("application/json");
+    expect(JSON.parse(created.body!)).toMatchObject({ name: "3xui-manager", scope: "admin", expiresAt: 0 });
+    expect(created.cookie).toBe("3x-ui=s");
+    expect(created.csrf).toBe("csrf");
+  });
+
+  it("accepts a plain-string token from older panels", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const call = capture(input, init, []);
+      if (call.url.endsWith("/csrf-token")) return json({ success: true, obj: "csrf" }, { cookie: "3x-ui=s; Path=/" });
+      if (call.url.endsWith("/login")) return json({ success: true }, { cookie: "3x-ui=s; Path=/" });
+      if (call.url.endsWith("/apiTokens/create")) return json({ success: true, obj: "tok-plain" });
+      return json({ success: true, obj: [] });
+    }));
+
+    const client = await ThreeXuiClient.connect(env, await makeNode());
+    await expect(client.createApiToken("3xui-manager")).resolves.toBe("tok-plain");
+  });
+});

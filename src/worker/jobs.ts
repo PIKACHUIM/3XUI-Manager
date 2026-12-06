@@ -3,6 +3,8 @@ import { runLifecycleMaintenance } from "../services/lifecycle";
 import { runTrafficCollection } from "../services/traffic";
 import { runEntitlementReconciliation } from "../services/xui-reconcile";
 import { runNodeSync } from "../services/xui-node-sync";
+import { runAutoProvisionApiTokens } from "../services/node-tokens";
+import { getStore } from "../storage";
 import { claimScheduledTick, type ScheduledGroup } from "./schedule";
 
 export interface ScheduledJobsResult {
@@ -40,6 +42,7 @@ export async function runScheduledJobs(env: RuntimeEnv): Promise<ScheduledJobsRe
     : [
       ["lifecycle", () => runLifecycleMaintenance(env)],
       ["reconcile", () => runEntitlementReconciliation(env, tick.runIndex)],
+      ["tokens", () => runAutoProvisionApiTokens(getStore(env), env, tick.runIndex)],
     ];
   const results: Record<string, unknown> = {};
   const errors: Array<{ job: string; message: string }> = [];

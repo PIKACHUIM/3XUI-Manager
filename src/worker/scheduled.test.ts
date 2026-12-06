@@ -6,6 +6,7 @@ const harness = vi.hoisted(() => ({
   nodes: null as unknown,
   lifecycle: null as unknown,
   reconcile: null as unknown,
+  tokens: null as unknown,
   tick: null as null | { intervalMinutes: number; runIndex: number; group: string },
 }));
 
@@ -13,6 +14,7 @@ vi.mock("../services/traffic", () => ({ runTrafficCollection: () => (harness.tra
 vi.mock("../services/xui-node-sync", () => ({ runNodeSync: () => (harness.nodes as () => Promise<unknown>)() }));
 vi.mock("../services/lifecycle", () => ({ runLifecycleMaintenance: () => (harness.lifecycle as () => Promise<unknown>)() }));
 vi.mock("../services/xui-reconcile", () => ({ runEntitlementReconciliation: () => (harness.reconcile as () => Promise<unknown>)() }));
+vi.mock("../services/node-tokens", () => ({ runAutoProvisionApiTokens: () => (harness.tokens as () => Promise<unknown>)() }));
 vi.mock("./schedule", () => ({ claimScheduledTick: async () => harness.tick }));
 
 const { default: worker } = await import("./index");
@@ -32,6 +34,7 @@ describe("scheduled handler", () => {
     harness.nodes = vi.fn(async () => undefined);
     harness.lifecycle = vi.fn(async () => undefined);
     harness.reconcile = vi.fn(async () => undefined);
+    harness.tokens = vi.fn(async () => undefined);
   });
 
   it("runs only the collect group, and keeps going when one job fails", async () => {
@@ -50,6 +53,7 @@ describe("scheduled handler", () => {
     expect(calls.sort()).toEqual(["nodes", "traffic"]);
     expect(harness.lifecycle).not.toHaveBeenCalled();
     expect(harness.reconcile).not.toHaveBeenCalled();
+    expect(harness.tokens).not.toHaveBeenCalled();
     expect(logCalls).toHaveLength(1);
     expect(String(logCalls[0]?.[0])).toContain("scheduled_job_failed");
   });
@@ -62,6 +66,7 @@ describe("scheduled handler", () => {
     expect(harness.nodes).not.toHaveBeenCalled();
     expect(harness.lifecycle).toHaveBeenCalledTimes(1);
     expect(harness.reconcile).toHaveBeenCalledTimes(1);
+    expect(harness.tokens).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing on an idle tick", async () => {
@@ -72,6 +77,7 @@ describe("scheduled handler", () => {
     expect(harness.nodes).not.toHaveBeenCalled();
     expect(harness.lifecycle).not.toHaveBeenCalled();
     expect(harness.reconcile).not.toHaveBeenCalled();
+    expect(harness.tokens).not.toHaveBeenCalled();
   });
 
   it("does nothing when another invocation claimed the tick", async () => {

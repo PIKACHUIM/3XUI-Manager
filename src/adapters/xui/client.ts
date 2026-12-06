@@ -469,6 +469,23 @@ export class ThreeXuiClient {
   }
 
   /**
+   * Mints a scoped API token with the session this client already holds. The plaintext is returned
+   * once; newer panels answer `obj.token`, older ones return the string directly.
+   */
+  async createApiToken(name: string): Promise<string> {
+    const response = await this.request<{ token?: unknown } | string>("/panel/api/setting/apiTokens/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, scope: "admin", expiresAt: 0 }),
+    });
+    const token = typeof response.obj === "string"
+      ? response.obj
+      : response.obj && typeof response.obj === "object" ? (response.obj as { token?: unknown }).token : undefined;
+    if (typeof token !== "string" || !token) throw new Error("3X-UI did not return an API token.");
+    return token;
+  }
+
+  /**
    * Creates or updates the panel client, keeping quota, expiry, enabled state and the Hysteria
    * `auth` token equal to the account.
    */

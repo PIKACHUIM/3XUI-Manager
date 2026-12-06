@@ -9,6 +9,7 @@ import type { ClientMapping, Inbound, InboundNodeBinding, Invite, NodeRecord, Or
 import { validatePanelUrl, probeNode, ThreeXuiClient, readPanelClients, type XuiInbound } from "../adapters/xui/client";
 import { syncClientToNodes, syncUserEntitlements } from "../services/xui-sync";
 import { runNodeSync } from "../services/xui-node-sync";
+import { mintNodeApiToken } from "../services/node-tokens";
 import { D1Store } from "../storage/d1";
 import type { DocumentStore, Page } from "../storage/store";
 
@@ -32,7 +33,7 @@ async function parseBody(c: Context<ApiEnv>): Promise<Record<string, unknown> | 
 
 function safeNode(node: NodeRecord) {
   const { encryptedPassword: _password, apiTokenEncrypted: _token, ...safe } = node;
-  return safe;
+  return { ...safe, hasApiToken: Boolean(node.apiTokenEncrypted) };
 }
 
 /** 3X-UI returns nested inbound settings either as objects or as JSON strings. */
@@ -353,6 +354,54 @@ admin.post("/nodes/:id/test", requireAdmin, async (c) => {
   node.updatedAt = now();
   await c.get("store").put("nodes", node.id, node);
   return c.json({ probe, node: safeNode(node) });
+});
+
+/**
+ * Mints API tokens in small batches because each node costs a login plus a verification probe. The
+ * caller repeats the request until it has covered every id; a panel without the token endpoint is
+ * reported and does not block the rest.
+ */
+admin.post("/nodes/api-tokens", requireAdmin, async (c) => {
+  const body = await parseBody(c);
+  const ids = Array.isArray(body?.ids) ? body.ids.filter((id): id is string => typeof id === "string") : [];
+  const force = body?.force === true;
+  const store = c.get("store");
+  const results: Array<{ id: string; name: string; status: "created" | "skipped" | "failed"; error?: string }> = [];
+  let created = 0;
+  let skipped = 0;
+  for (const id of ids.slice(0, 5)) {
+    const node = await store.get<NodeRecord>("nodes", id);
+    if (!node) {
+      results.push({ id, name: id, status: "failed", error: "Node not found." });
+      continue;
+    }
+    if (node.apiTokenEncrypted && !force) {
+      skipped += 1;
+      results.push({ id, name: node.name, status: "skipped" });
+      continue;
+    }
+    const result = await mintNodeApiToken(store, c.env, node);
+    if (result.ok) {
+      created += 1;
+      results.push({ id, name: node.name, status: "created" });
+    } else {
+      results.push({ id, name: node.name, status: "failed", error: result.error });
+    }
+  }
+  return c.json({ created, skipped, results });
+});
+
+admin.post("/nodes/:id/api-token", requireAdmin, async (c) => {
+  const store = c.get("store");
+  const node = await store.get<NodeRecord>("nodes", c.req.param("id") ?? "");
+  if (!node) return c.json({ error: "Node not found." }, 404);
+  const body = await parseBody(c);
+  const force = body?.force === true;
+  if (node.apiTokenEncrypted && !force) return c.json({ status: "skipped", node: safeNode(node) });
+  if (!node.enabled) return c.json({ error: "Enable the node before creating a token." }, 422);
+  const result = await mintNodeApiToken(store, c.env, node);
+  if (!result.ok) return c.json({ status: "failed", error: result.error, node: safeNode(node) }, 502);
+  return c.json({ status: "created", node: safeNode(node) });
 });
 
 admin.post("/nodes/:id/vless-keys", requireAdmin, async (c) => {
@@ -821,7 +870,7 @@ admin.put("/settings", requireAdmin, async (c) => {
     "userInvitesEnabled", "userInviteLimit", "defaultBalanceMinor", "referralPercent", "referralValidityDays",
     "checkinTrafficBytes", "checkinMinTrafficBytes", "checkinMaxTrafficBytes", "deleteInactiveAfterDays", "deleteWithoutPlanAfterDays", "warnBeforeDeleteDays",
     "notifyTrafficExhausted", "notifySubscriptionExpired", "notifyTrafficReset", "notifyOrderExpired", "notifyReferralReward", "notifyAccountCleanup", "timezone", "planGroups",
-    "jobIntervalMinutes",
+    "jobIntervalMinutes", "autoProvisionApiTokens",
   ]);
   for (const [key, value] of Object.entries(body)) {
     if (!allowed.has(key)) continue;
@@ -834,7 +883,7 @@ admin.put("/settings", requireAdmin, async (c) => {
     if (key === "referralPercent" && (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100)) return c.json({ error: "Referral percent must be between 0 and 100." }, 422);
     if (key === "referralValidityDays" && (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 3650)) return c.json({ error: "Referral validity must be between 0 and 3650 days." }, 422);
     if (["deleteInactiveAfterDays", "deleteWithoutPlanAfterDays", "warnBeforeDeleteDays"].includes(key) && (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 3650)) return c.json({ error: "Account retention days must be between 0 and 3650." }, 422);
-    if (["notifyTrafficExhausted", "notifySubscriptionExpired", "notifyTrafficReset", "notifyOrderExpired", "notifyReferralReward", "notifyAccountCleanup"].includes(key) && typeof value !== "boolean") return c.json({ error: "Notification settings must be boolean." }, 422);
+    if (["notifyTrafficExhausted", "notifySubscriptionExpired", "notifyTrafficReset", "notifyOrderExpired", "notifyReferralReward", "notifyAccountCleanup", "autoProvisionApiTokens"].includes(key) && typeof value !== "boolean") return c.json({ error: "Notification settings must be boolean." }, 422);
     if (key === "userInviteLimit" && (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 1000)) return c.json({ error: "Invite limit is out of range." }, 422);
     if (key === "jobIntervalMinutes" && (typeof value !== "number" || !Number.isInteger(value) || value < 5 || value > 1440)) return c.json({ error: "Job interval must be a whole number of minutes between 5 and 1440." }, 422);
   }
